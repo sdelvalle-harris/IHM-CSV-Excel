@@ -1,5 +1,5 @@
-# Stage 1: Build the React application
-FROM node:22-alpine AS builder
+# Build stage
+FROM node:20-alpine AS builder
 
 WORKDIR /app
 
@@ -7,7 +7,7 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 
 # Install dependencies
-RUN npm install --force
+RUN npm ci
 
 # Copy source files
 COPY . .
@@ -15,17 +15,26 @@ COPY . .
 # Build the application
 RUN npm run build
 
-# Stage 2: Production-ready web server with nginx
-FROM nginx:alpine AS runner
+# Production stage
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Copy package files
+COPY package.json package-lock.json* ./
+
+# Install production dependencies only
+RUN npm ci --only=production
 
 # Copy built assets from builder stage
-COPY --from=builder /app/dist /usr/share/nginx/html
-
-# Copy nginx configuration
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist ./dist
 
 # Expose port
 EXPOSE 3070
 
-# Run nginx
-CMD ["nginx", "-g", "daemon off;"]
+# Set environment to production
+ENV NODE_ENV=production
+
+# Run the app with a simple static file server
+RUN npm install -g serve
+CMD ["serve", "-s", "dist", "-l", "3070"]

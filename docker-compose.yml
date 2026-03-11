@@ -1,7 +1,9 @@
 services:
-  app:
-    build: .
-    container_name: ihm-csv-excel
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wsfs-bank-formatter
     ports:
       - "3070:3070"
     environment:
