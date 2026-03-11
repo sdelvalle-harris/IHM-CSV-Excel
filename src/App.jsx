@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import {
   UploadCloud,
   AlertCircle,
@@ -32,6 +32,20 @@ const EXPECTED_HEADERS = [
   "Batch Originator Status Code"
 ];
 
+// Utility: Escape HTML to prevent XSS
+const escapeHtml = (str) =>
+  String(str).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#039;'
+  }[char]));
+
+// Utility: Sanitize filename for download attribute
+const sanitizeFileName = (name) =>
+  name.replace(/[^a-zA-Z0-9.\-_]/g, '_');
+
 export default function App() {
   const [step, setStep] = useState(1);
   const [error, setError] = useState(null);
@@ -46,7 +60,7 @@ export default function App() {
 
   const fileInputRef = useRef(null);
 
-  const resetState = () => {
+  const resetState = useCallback(() => {
     setStep(1);
     setError(null);
     setProcessedData([]);
@@ -55,7 +69,7 @@ export default function App() {
     setRemovedRows([]);
     setOriginalFileName('');
     if (fileInputRef.current) fileInputRef.current.value = '';
-  };
+  }, []);
 
   /**
    * Sanitizes values to prevent CSV formula injection.
@@ -182,9 +196,28 @@ export default function App() {
       if (isCsv) {
         const text = await file.text();
         const parsed = Papa.parse(text, { skipEmptyLines: false });
-        if (parsed.errors && parsed.errors.length > 0 && parsed.data.length === 0) {
-          throw new Error("The CSV file could not be parsed. Check for formatting issues.");
+
+        // Remove BOM from first header if present (Excel UTF-8 CSV exports often include it)
+        if (parsed.data.length > 0 && Array.isArray(parsed.data[0]) && parsed.data[0][0]) {
+          const firstHeader = parsed.data[0][0];
+          if (firstHeader.startsWith('\uFEFF')) {
+            parsed.data[0][0] = firstHeader.slice(1);
+          }
         }
+
+        // Report parse errors if data exists, fail if no data
+        if (parsed.data.length === 0) {
+          if (parsed.errors && parsed.errors.length > 0) {
+            throw new Error("The CSV file could not be parsed. Check for formatting issues.");
+          }
+          throw new Error("The uploaded file appears to be completely empty.");
+        }
+
+        // Log non-critical parse warnings
+        if (parsed.errors && parsed.errors.length > 0) {
+          console.warn('CSV parsing warnings:', parsed.errors);
+        }
+
         rawDataArray = parsed.data;
       } else {
         const arrayBuffer = await file.arrayBuffer();
@@ -222,7 +255,19 @@ export default function App() {
     e.preventDefault();
     setIsDragging(false);
     const files = e.dataTransfer.files;
-    if (files?.length) handleFileUpload(files[0]);
+    if (files?.length) {
+      const file = files[0];
+      const fileName = file.name.toLowerCase();
+      const isCsv = fileName.endsWith('.csv');
+      const isXlsx = fileName.endsWith('.xlsx');
+
+      if (!isCsv && !isXlsx) {
+        setError('Please drop a .csv or .xlsx file.');
+        return;
+      }
+
+      handleFileUpload(file);
+    }
   };
 
   const handleDownload = () => {
@@ -240,12 +285,13 @@ export default function App() {
       link = document.createElement('a');
       link.href = url;
 
-      const baseName = originalFileName.replace(/\.[^/.]+$/, "");
+      // Sanitize filename to prevent injection attacks
+      const baseName = sanitizeFileName(originalFileName.replace(/\.[^/.]+$/, ""));
       link.setAttribute('download', `Cleaned_${baseName}.csv`);
 
       document.body.appendChild(link);
       link.click();
-    } catch (err) {
+    } catch {
       setError("An error occurred while generating your download.");
     } finally {
       if (link && link.parentNode) link.parentNode.removeChild(link);
@@ -261,7 +307,12 @@ export default function App() {
             <AlertCircle className="text-red-600 mt-0.5 flex-shrink-0" size={20} />
             <div>
               <h3 className="text-red-800 font-bold text-base mb-1">Attention Required</h3>
-              <p className="text-red-700 text-sm whitespace-pre-line">{error}</p>
+              <p
+                className="text-red-700 text-sm"
+                dangerouslySetInnerHTML={{
+                  __html: escapeHtml(error).replace(/\n/g, '<br />')
+                }}
+              />
             </div>
           </div>
         )}
@@ -340,9 +391,9 @@ export default function App() {
                   <ul className="space-y-2 mt-3">
                     {headerChanges.map((change, i) => (
                       <li key={i} className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs bg-slate-50 p-2 rounded-lg border border-slate-100">
-                        <span className="text-slate-600 font-mono font-bold">"{change.old}"</span>
+                        <span className="text-slate-600 font-mono font-bold">&ldquo;{escapeHtml(change.old)}&rdquo;</span>
                         <ChevronRight size={14} className="text-slate-400" />
-                        <span className="text-green-700 font-mono font-bold">"{change.new}"</span>
+                        <span className="text-green-700 font-mono font-bold">&ldquo;{escapeHtml(change.new)}&rdquo;</span>
                       </li>
                     ))}
                   </ul>
@@ -375,7 +426,7 @@ export default function App() {
                             <td className="px-2 py-1 font-mono text-slate-400">{row.__formatter_meta_row}</td>
                             {headers.map((h, j) => (
                               <td key={j} className={`px-2 py-1 ${row[h] === '(Blank)' ? 'text-red-500 bg-red-50' : ''}`}>
-                                {row[h]}
+                                {escapeHtml(row[h])}
                               </td>
                             ))}
                           </tr>
@@ -400,7 +451,7 @@ export default function App() {
                   <tbody className="divide-y divide-slate-100">
                     {processedData.map((row, i) => (
                       <tr key={i} className="hover:bg-slate-50">
-                        {headers.map((h, j) => <td key={j} className="px-4 py-1.5 border-r border-slate-100">{row[h]}</td>)}
+                        {headers.map((h, j) => <td key={j} className="px-4 py-1.5 border-r border-slate-100">{escapeHtml(row[h])}</td>)}
                       </tr>
                     ))}
                   </tbody>
