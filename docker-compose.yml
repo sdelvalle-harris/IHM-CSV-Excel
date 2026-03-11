@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    container_name: ihm-csv-excel
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+    restart: unless-stopped
