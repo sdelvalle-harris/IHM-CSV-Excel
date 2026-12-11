@@ -11,12 +11,43 @@ import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
 NAMES = tuple(MANIFEST['procedures'])
+
+def connect_with_required_tls(pymysql, **kwargs):
+    """Reject a non-TLS server before sending any authentication response.
+
+    PyMySQL 1.1.1 otherwise silently proceeds when CLIENT.SSL is absent.
+    The existing deployment uses an untrusted/self-signed server certificate;
+    this encrypts transport but does not authenticate the TLS certificate.
+    """
+    class RequireTLSConnection(pymysql.connections.Connection):
+        def _get_server_information(self):
+            super()._get_server_information()
+            if not self.server_capabilities & pymysql.constants.CLIENT.SSL:
+                raise RuntimeError('Database server does not offer TLS')
+
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version=ssl.TLSVersion.TLSv1_2
+    context.check_hostname=False
+    context.verify_mode=ssl.CERT_NONE
+    connection=RequireTLSConnection(ssl=context,**kwargs)
+    try:
+        if not isinstance(connection._sock,ssl.SSLSocket) or not connection._sock.cipher():
+            raise RuntimeError('Database TLS socket was not established')
+        with connection.cursor() as cur:
+            cur.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+            row=cur.fetchone()
+            if not row or not row.get('Value'): raise RuntimeError('Database TLS cipher was not negotiated')
+    except Exception:
+        connection.close()
+        raise
+    return connection
 
 def sha(value: str) -> str:
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
@@ -206,7 +237,7 @@ def main() -> None:
     import pymysql
     required=['WSFS_DB_HOST','WSFS_DB_USER','WSFS_DB_PASSWORD']
     if any(not os.environ.get(key) for key in required): raise RuntimeError('Database connection environment is incomplete')
-    connection=pymysql.connect(host=os.environ['WSFS_DB_HOST'],port=int(os.environ.get('WSFS_DB_PORT','3306')),user=os.environ['WSFS_DB_USER'],password=os.environ['WSFS_DB_PASSWORD'],database='banks',autocommit=True,connect_timeout=8,cursorclass=pymysql.cursors.DictCursor)
+    connection=connect_with_required_tls(pymysql,host=os.environ['WSFS_DB_HOST'],port=int(os.environ.get('WSFS_DB_PORT','3306')),user=os.environ['WSFS_DB_USER'],password=os.environ['WSFS_DB_PASSWORD'],database='banks',autocommit=True,connect_timeout=8,cursorclass=pymysql.cursors.DictCursor)
     try:
         with connection.cursor() as cur:
             if args.action=='check':

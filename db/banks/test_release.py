@@ -2,6 +2,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE=Path(__file__).resolve().parent
@@ -10,6 +11,20 @@ r=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
 class ReleaseTests(unittest.TestCase):
+    def test_non_tls_server_rejected_before_authentication(self):
+        calls=[]
+        class FakeConnection:
+            def __init__(self,**_kwargs):
+                self.server_capabilities=0
+                self._get_server_information()
+                calls.append('authentication')
+            def _get_server_information(self): calls.append('server-info')
+        driver=SimpleNamespace(connections=SimpleNamespace(Connection=FakeConnection),
+                               constants=SimpleNamespace(CLIENT=SimpleNamespace(SSL=0x800)))
+        with self.assertRaisesRegex(RuntimeError,'does not offer TLS'):
+            r.connect_with_required_tls(driver)
+        self.assertEqual(calls,['server-info'])
+
     def test_candidate_hashes_match_manifest(self):
         for name in r.NAMES: self.assertTrue(r.candidate_body(name))
 

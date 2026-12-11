@@ -12,7 +12,7 @@ This package versions the two database procedures used by the WSFS cleaner workf
 
 ## Secret-safe launcher
 
-`launch-coolify.mjs` reads the existing authorized Coolify configuration in memory. The database password is passed to the direct Python child only in its environment; it is not placed in command arguments or printed. The Python child uses one direct MySQL connection and refuses a server whose independently supplied identity hash does not match. The selected account must be the same as the existing routine definer. The launcher requires Node with `parseEnv` and Python with the pinned dependency.
+`launch-coolify.mjs` reads the existing authorized Coolify configuration in memory. The database password is passed to the direct Python child only in its environment; it is not placed in command arguments or printed. The Python child uses one direct MySQL connection, rejects servers that do not offer TLS before authentication, verifies an encrypted socket and negotiated session cipher, and refuses a server whose independently supplied identity hash does not match. The deployment's MySQL certificate is not authenticated by this tool; its self-signed certificate requires a separately configured trust chain for server-identity verification. The selected account must be the same as the existing routine definer. The launcher requires Node with `parseEnv` and Python with the pinned dependency.
 
 Run from the repository root with non-secret arguments filled in. Use an absolute backup path **outside** the repository; the file must not already exist. The backup uses Windows DPAPI and must be restored by the same Windows user or a separately tested recovery process.
 
