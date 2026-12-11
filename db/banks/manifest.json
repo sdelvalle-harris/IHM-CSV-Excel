@@ -1,0 +1,15 @@
+{
+  "schema": "banks",
+  "procedures": {
+    "sp_load_banks_staging_to_current": {
+      "baseline_body_sha256": "6274c196015feed8b60327cc11247d93c35ef3d9f8b316810cf21f66babb68bc",
+      "candidate_body_sha256": "ab7e5d085b04d52e8716230e3bc1e69a6c1d5eefd2833c7f32317cdc58a36e38",
+      "candidate_body_file": "loader-body.sql"
+    },
+    "sp_banks_history": {
+      "baseline_body_sha256": "ba4f03c1b04df98d3084ca9f8faf4a2573b56c5fb99090aa4662a63ca056cd26",
+      "candidate_body_sha256": "9a30b42cb045f482d6d510965537b58fdc9698e960fbcf46ccc5c888dd449a36",
+      "candidate_body_file": "archive-body.sql"
+    }
+  }
+}
