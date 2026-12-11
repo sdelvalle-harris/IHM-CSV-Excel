@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
+import { classifyBankRow, extractExcelDates, formatAmountTotal, isSummaryLabel, normalizeDepositDate, normalizeAmount, validateExcelAmounts } from './bank-dates.js';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const EXPECTED_HEADERS = [
@@ -57,6 +58,8 @@ export default function App() {
   const [headers, setHeaders] = useState([]);
   const [headerChanges, setHeaderChanges] = useState([]);
   const [removedRows, setRemovedRows] = useState([]);
+  const [removedRowsReviewed, setRemovedRowsReviewed] = useState(false);
+  const needsRemovedReview = removedRows.some(row => row.__formatter_meta_requires_review);
 
   const fileInputRef = useRef(null);
 
@@ -67,6 +70,7 @@ export default function App() {
     setHeaders([]);
     setHeaderChanges([]);
     setRemovedRows([]);
+    setRemovedRowsReviewed(false);
     setOriginalFileName('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, []);
@@ -131,33 +135,59 @@ export default function App() {
     // 2. Process Rows
     const validRows = [];
     const removed = [];
+    const depositMonths = new Set();
 
     for (let i = 1; i < data.length; i++) {
       const row = data[i] || [];
-      const isCompletelyEmpty = cleanedHeaders.every((_, idx) => String(row[idx] ?? '').trim() === '');
-
-      let isRowValid = true;
+      const rowType = classifyBankRow(row);
       const rowObj = {};
       const previewObj = {};
 
       cleanedHeaders.forEach((hdr, idx) => {
         const rawVal = String(row[idx] ?? '');
-        if (rawVal.trim() === '') isRowValid = false;
-
         rowObj[hdr] = sanitizeForCsv(rawVal);
         previewObj[hdr] = rawVal.trim() === '' ? '(Blank)' : rawVal;
       });
 
-      if (!isCompletelyEmpty && isRowValid) {
+      if (row.slice(cleanedHeaders.length).some(value => String(value ?? '').trim())) {
+        throw new Error(`Row ${i + 1} has data in an extra column. Check the source file before trying again.`);
+      }
+
+      if (rowType === 'incomplete') {
+        throw new Error(`Row ${i + 1} is missing a deposit date, receiver, amount, or ID. Keep the original file and contact support before continuing.`);
+      }
+
+      if (rowType === 'deposit') {
+        if (isSummaryLabel(row[0])) {
+          throw new Error(`Row ${i + 1} is labeled as a total but also has deposit details. Keep the original file and contact support before continuing.`);
+        }
+        const date = normalizeDepositDate(row[1]);
+        if (!date) {
+          throw new Error(`Row ${i + 1} needs a valid deposit date. Check the original file and try again.`);
+        }
+        rowObj['Batch Effective Entry Date'] = date;
+        depositMonths.add(date.slice(0, 7));
+        const amount = normalizeAmount(row[6]);
+        if (!amount) {
+          throw new Error(`Row ${i + 1} needs a valid deposit amount. Check the original file and try again.`);
+        }
+        rowObj.Amount = amount;
+      }
+
+      if (rowType === 'deposit') {
         validRows.push(rowObj);
       } else {
         // Use an internal metadata key to avoid collisions with bank data
-        removed.push({ __formatter_meta_row: i + 1, ...previewObj });
+        removed.push({ __formatter_meta_row: i + 1, __formatter_meta_requires_review: rowType === 'review', ...previewObj });
       }
     }
 
     if (validRows.length === 0) {
       throw new Error("No valid data rows found after processing.");
+    }
+
+    if (depositMonths.size > 1) {
+      throw new Error('The file contains deposits from more than one month. Check the original statement and contact support before continuing.');
     }
 
     return {
@@ -172,6 +202,12 @@ export default function App() {
     if (!file || isProcessing) return;
 
     setError(null);
+    setProcessedData([]);
+    setHeaders([]);
+    setRemovedRows([]);
+    setRemovedRowsReviewed(false);
+    setHeaderChanges([]);
+    setStep(1);
     if (file.size > MAX_FILE_SIZE) {
       setError("This file is too large (over 10MB).");
       return;
@@ -213,15 +249,14 @@ export default function App() {
           throw new Error("The uploaded file appears to be completely empty.");
         }
 
-        // Log non-critical parse warnings
         if (parsed.errors && parsed.errors.length > 0) {
-          console.warn('CSV parsing warnings:', parsed.errors);
+          throw new Error('The CSV file could not be read safely. Check its formatting and try again.');
         }
 
         rawDataArray = parsed.data;
       } else {
         const arrayBuffer = await file.arrayBuffer();
-        const workbook = XLSX.read(arrayBuffer, { type: 'array', cellDates: false });
+        const workbook = XLSX.read(arrayBuffer, { type: 'array', cellDates: false, cellNF: true });
 
         if (workbook.SheetNames.length > 1) {
           throw new Error("Your Excel file contains multiple worksheets. Please use a single-worksheet file.");
@@ -229,6 +264,8 @@ export default function App() {
 
         const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
         rawDataArray = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: "", raw: false });
+        extractExcelDates(workbook, XLSX, rawDataArray);
+        validateExcelAmounts(workbook, XLSX, rawDataArray);
       }
 
       const results = validateAndTransform(rawDataArray);
@@ -243,6 +280,7 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       console.warn("Formatting Requirement Not Met:", msg);
     } finally {
       setIsProcessing(false);
@@ -271,6 +309,7 @@ export default function App() {
   };
 
   const handleDownload = () => {
+    if (needsRemovedReview && !removedRowsReviewed) return;
     let url = null;
     let link = null;
     try {
@@ -373,7 +412,8 @@ export default function App() {
               </button>
               <button
                 onClick={handleDownload}
-                className="bg-green-600 hover:bg-green-700 text-white font-bold px-6 py-2.5 rounded-xl shadow-md hover:shadow-lg transition flex items-center gap-2 text-base w-full md:w-auto justify-center"
+                disabled={needsRemovedReview && !removedRowsReviewed}
+                className="bg-green-600 hover:bg-green-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white font-bold px-6 py-2.5 rounded-xl shadow-md hover:shadow-lg transition flex items-center gap-2 text-base w-full md:w-auto justify-center"
               >
                 <Download size={20} /> Download CloudBeaver Ready File (.csv)
               </button>
@@ -435,13 +475,22 @@ export default function App() {
                     </table>
                   </div>
                 )}
+                {needsRemovedReview && (
+                  <label className="mt-3 flex items-start gap-2 text-sm text-slate-800">
+                    <input type="checkbox" className="mt-1" checked={removedRowsReviewed} onChange={event => setRemovedRowsReviewed(event.target.checked)} />
+                    <span>I checked the removed rows against the original file. They do not include deposits.</span>
+                  </label>
+                )}
               </div>
             </div>
 
             <div>
               <div className="pb-3 mb-3 border-b flex items-center justify-between">
                 <h3 className="text-lg font-bold">Final Data Preview</h3>
-                <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full text-xs font-bold">{processedData.length} valid rows</span>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full text-xs font-bold">{processedData.length} valid rows</span>
+                  <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full text-xs font-bold">Deposit total: {formatAmountTotal(processedData.map(row => row.Amount))}</span>
+                </div>
               </div>
               <div className="overflow-auto max-h-[250px] border rounded-xl">
                 <table className="min-w-full text-left whitespace-nowrap text-xs border-collapse">
